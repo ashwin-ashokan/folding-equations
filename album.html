@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Folding album">
+<title>Folding equations album</title>
+<!-- Written in plain ES5 with older CSS on purpose, so it runs on old iPads. -->
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;overflow:hidden;background:#0b0a14;color:#ece9f5;font:16px/1.4 -apple-system,system-ui,sans-serif}
+#cv{position:fixed;top:0;left:0;width:100%;height:100%;opacity:0;transition:opacity 1.4s}
+#cv.on{opacity:1}
+#cap{position:fixed;left:24px;bottom:20px;font-size:13px;color:#d6d1e6;text-shadow:0 1px 4px #000,0 0 10px #000;pointer-events:none;transition:opacity .4s}
+#cap b{display:block;font-size:16px;font-weight:600;color:#fff}
+#eq{font-family:Menlo,Consolas,monospace}
+#panel{position:fixed;left:0;right:0;bottom:0;padding:14px 20px 20px;background:rgba(11,10,20,.86);opacity:0;visibility:hidden;transition:opacity .3s,visibility .3s}
+.open #panel{opacity:1;visibility:visible}
+.open #cap{opacity:0}
+.row{text-align:center}
+button{font:inherit;color:inherit;background:#1b1929;border:1px solid #4a4568;border-radius:8px;min-height:44px;padding:8px 16px;margin:4px;cursor:pointer;touch-action:manipulation}
+button:active{background:#3a3654}
+button:focus-visible,input:focus-visible{outline:2px solid #ff8a4c;outline-offset:2px}
+#sl{max-width:900px;margin:6px auto;overflow:hidden}
+#sl label{float:left;width:50%;padding:0 12px;height:44px;line-height:44px;white-space:nowrap}
+#sl span,#sl output{display:inline-block;vertical-align:middle;font:14px Menlo,Consolas,monospace}
+#sl span{width:26px}
+#sl output{width:56px;text-align:right}
+#sl input{width:calc(100% - 90px);height:44px;margin:0;vertical-align:middle;accent-color:#ff8a4c}
+#msg{text-align:center;min-height:22px;font-size:14px;color:#d6d1e6}
+</style>
+</head>
+<body>
+<canvas id="cv" role="img" aria-label="Slowly morphing artwork from a recursive equation"></canvas>
+<div id="cap"><b id="name"></b><span id="eq"></span></div>
+<div id="panel">
+<div id="msg" role="status"></div>
+<div id="sl"></div>
+<div class="row"><button id="prev">Back</button><button id="next">Next</button><button id="hold"></button><button id="secs"></button><button id="col">Colors</button><button id="keep">Keep this fold</button><button id="del">Remove</button></div>
+</div>
+<script>
+(function () {
+var $ = function (i) { return document.getElementById(i); }, cv = $('cv'), cx = cv.getContext('2d'), body = document.body;
+var now = function () { return window.performance && performance.now ? performance.now() : +new Date(); };
+var S = Math.sin, C = Math.cos;
+
+// Color palettes, dark (rarely visited) to light (visited constantly)
+var pals = [
+  ['#0d0b1e','#3b1d6e','#b5307c','#ff8a4c','#fff3c9'],
+  ['#06141f','#0d4a63','#1fa3a0','#a9e8a0','#fffbe0'],
+  ['#160a12','#5c1535','#d1383d','#f9b04a','#fff6df'],
+  ['#0a0e24','#27409c','#6f8cff','#f0a6d8','#ffffff']
+];
+var info = {
+  clifford: { t:'Clifford', n:['a','b','c','d'], lim:3, e:'x → sin(a·y) + c·cos(a·x),  y → sin(b·x) + d·cos(b·y)' },
+  dejong: { t:'De Jong', n:['a','b','c','d'], lim:3, e:'x → sin(a·y) − cos(b·x),  y → sin(c·x) − cos(d·y)' },
+  julia: { t:'Julia set', n:['re','im'], lim:1.2, e:'z → z² + c' }
+};
+// The starter pages: m = equation, p = center of the drift, c = palette.
+// The attractors were chosen because they keep filling the screen as they drift.
+var starters = [
+  { m:'dejong',   p:[1.4,-2.54,-2.17,-1.5],   c:0 },
+  { m:'clifford', p:[1.54,-1.63,-1.24,1.21],  c:1 },
+  { m:'dejong',   p:[-1.77,2.14,2.4,-2.29],   c:3 },
+  { m:'julia',    p:[-0.78,0.152],            c:0 },
+  { m:'dejong',   p:[0.91,-2.09,2.56,2.66],   c:2 },
+  { m:'clifford', p:[2,-1.74,1.23,0.4],       c:0 },
+  { m:'dejong',   p:[-1.81,-2.59,-1.28,2.7],  c:1 },
+  { m:'julia',    p:[0.29,0.015],             c:3 },
+  { m:'dejong',   p:[1.57,-1.27,-1.27,-2.73], c:0 },
+  { m:'clifford', p:[-1.91,-1.83,-0.31,1.11], c:2 },
+  { m:'dejong',   p:[-0.85,2.3,1.24,-2.6],    c:3 },
+  { m:'dejong',   p:[-1.79,1.88,1.64,1.76],   c:1 }
+];
+var KEY = 'folding-album-1', times = [30, 60, 180, 600];
+
+function good(q) {
+  return q && info.hasOwnProperty(q.m) && q.p && q.p.length === info[q.m].n.length &&
+    q.p.every(function (v) { return typeof v === 'number' && isFinite(v); }) && pals[q.c];
+}
+var pages = starters, every = 60;
+try {
+  var old = JSON.parse(localStorage.getItem(KEY));
+  if (old && old.pages && old.pages.length && old.pages.every(good)) pages = old.pages;
+  if (old && times.indexOf(old.every) >= 0) every = old.every;
+} catch (e) {}
+function store() {
+  try { localStorage.setItem(KEY, JSON.stringify({ pages: pages, every: every })); return true; } catch (e) { return false; }
+}
+
+var at = 0, cur, t = 0, age = 0, hold = false, manual = null, dirty = true, fading = 0;
+var W, H, N, img, px, den, top_ = 0, acc = 0, lut = new Uint32Array(1024);
+var detail = { a: 1, j: 1 }, slow = 0, seen = 0, prev = 0, capAt = 0, idle = 0;
+
+function mk(i) {
+  var p = pals[i].map(function (h) { return [1,3,5].map(function (k) { return parseInt(h.substr(k,2),16); }); });
+  for (var n = 0; n < 1024; n++) {
+    var q = n/1023*4, k = Math.min(3, q|0), u = q-k, c = [0,1,2].map(function (j) { return Math.round(p[k][j] + (p[k+1][j]-p[k][j])*u); });
+    lut[n] = (255<<24 | c[2]<<16 | c[1]<<8 | c[0]) >>> 0;
+  }
+  body.style.background = pals[i][0];
+}
+
+// Drawing size follows the screen's shape; slow devices step down in detail
+function size() {
+  var j = cur.m === 'julia', w = window.innerWidth || 1024, h = window.innerHeight || 768;
+  var f = (j ? 640*detail.j : 1100*detail.a) / Math.max(w, h);
+  W = Math.max(2, Math.round(w*f)); H = Math.max(2, Math.round(h*f)); N = W*H;
+  cv.width = W; cv.height = H;
+  img = cx.createImageData(W, H); px = new Uint32Array(img.data.buffer); den = new Float32Array(N);
+  top_ = 0; acc = 0; dirty = true;
+}
+
+// Where the parameters are now: a gentle wander around the page's center
+function par() {
+  if (manual) return manual;
+  var r = cur.m === 'julia' ? 0.012 : 0.12, fr = [.13,.17,.11,.19];
+  return cur.p.map(function (v, i) { return v + r*S(t*fr[i]); });
+}
+
+// Feed each point back into the equation and count where it lands
+function attract(p, ms) {
+  var a = p[0], b = p[1], c = p[2], d = p[3], cl = cur.m === 'clifford';
+  var ex = cl ? 1+Math.abs(c) : 2, ey = cl ? 1+Math.abs(d) : 2;
+  var s = Math.min(W*.48/ex, H*.48/ey), hw = W/2, hh = H/2, t0 = now(), n = 0, x, y, u, v, q, r, i;
+  do {
+    x = Math.random()*2-1; y = Math.random()*2-1;
+    for (i = 0; i < 10000; i++) {
+      if (cl) { u = S(a*y) + c*C(a*x); v = S(b*x) + d*C(b*y); }
+      else { u = S(a*y) - C(b*x); v = S(c*x) - C(d*y); }
+      x = u; y = v;
+      if (i > 30) { q = x*s+hw|0; r = y*s+hh|0; if (q >= 0 && q < W && r >= 0 && r < H) den[r*W+q]++; }
+    }
+    n += 10000;
+  } while (now()-t0 < ms && n < 800000);
+  return n;
+}
+function paint() {
+  var s = 0, k = 0, i, v;
+  for (i = 0; i < N; i++) if (den[i] > .3) { s += den[i]; k++; }
+  var g = s/(k||1)*8;
+  top_ = top_ ? top_ + (g-top_)*.15 : g;
+  var L = 1023/Math.log(1+top_);
+  for (i = 0; i < N; i++) { v = den[i]; px[i] = v > .02 ? lut[Math.min(1023, Math.log(1+v)*L|0)] : lut[0]; }
+  cx.putImageData(img, 0, 0);
+}
+function julia(p) {
+  var cr = p[0], ci = p[1], z = Math.max(2.5/H, 3.3/W), ox = (W-1)/2, oy = (H-1)/2, ln = Math.log(100);
+  for (var j = 0; j <= H>>1; j++) for (var i = 0; i < W; i++) {
+    var x = (i-ox)*z, y = (j-oy)*z, n = 0, x2 = x*x, y2 = y*y;
+    while (x2+y2 < 36 && n < 110) { y = 2*x*y+ci; x = x2-y2+cr; x2 = x*x; y2 = y*y; n++; }
+    var c = lut[0];
+    if (n < 110) {
+      var v = Math.max(0, n+1-Math.log(Math.log(x2+y2)/Math.LN2/2)/Math.LN2);
+      c = lut[Math.min(1023, Math.pow(Math.log(1+v)/ln,1.5)*1023|0)];
+    }
+    px[j*W+i] = c; px[(H-1-j)*W+W-1-i] = c; // Julia sets are symmetric
+  }
+  cx.putImageData(img, 0, 0);
+}
+
+function label(p) {
+  $('name').textContent = info[cur.m].t;
+  $('eq').textContent = info[cur.m].n.map(function (n, i) { return n + ' ' + p[i].toFixed(2); }).join('   ');
+  var l = $('sl').children;
+  for (var i = 0; i < l.length; i++) {
+    if (!manual) l[i].querySelector('input').value = p[i];
+    l[i].querySelector('output').textContent = p[i].toFixed(3);
+  }
+}
+function buttons() {
+  $('hold').textContent = hold ? 'Resume' : 'Pause';
+  $('secs').textContent = every < 60 ? every + ' sec a page' : every/60 + ' min a page';
+  $('del').disabled = pages.length < 2;
+}
+function say(s) { $('msg').textContent = s; }
+function where() { say('Page ' + (at+1) + ' of ' + pages.length + '.  ' + info[cur.m].e); }
+
+function load(i) {
+  at = (i + pages.length) % pages.length; cur = pages[at]; t = 0; age = 0; manual = null; hold = false; slow = seen = 0;
+  mk(cur.c); size();
+  $('sl').innerHTML = info[cur.m].n.map(function (n, k) {
+    return '<label><span>' + n + '</span><input type="range" aria-label="' + n + '" min="' + -info[cur.m].lim + '" max="' + info[cur.m].lim + '" step="0.001" data-i="' + k + '"><output></output></label>';
+  }).join('');
+  buttons(); where(); label(par());
+}
+function go(i) { // fade out, swap, fade in
+  clearTimeout(fading); cv.className = '';
+  fading = setTimeout(function () { load(i); fading = setTimeout(function () { fading = 0; cv.className = 'on'; }, 250); }, 1400);
+}
+
+function frame() {
+  var n = now(), gap = n-prev, dt = Math.min(.1, gap/1000 || 0), p, j = cur.m === 'julia'; prev = n;
+  if (!hold) { t += dt; age += dt; }
+  if (age > every && !fading && !body.className) { age = 0; go(at+1); }
+  p = par();
+  if (j) { if (!hold || dirty) julia(p); }
+  else if (!hold) { for (var i = 0; i < N; i++) den[i] *= .9; attract(p, 11); paint(); acc = 0; }
+  else if (dirty || acc < 1.2e7) { if (dirty) { for (var k = 0; k < N; k++) den[k] = 0; acc = 0; top_ = 0; } acc += attract(p, 11); paint(); }
+  if (dirty || n-capAt > 200) { label(p); capAt = n; }
+  dirty = false;
+  // Below about 14 frames a second over 40 frames: draw with less detail
+  if (!hold && gap < 1500 && ++seen > 5) {
+    slow += gap;
+    if (seen === 45) {
+      var key = j ? 'j' : 'a';
+      if (slow/40 > 70 && detail[key] > .4) { detail[key] *= .75; size(); }
+      slow = seen = 0;
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+function wake() { clearTimeout(idle); idle = setTimeout(function () { body.className = ''; }, 20000); }
+function open_(on) { body.className = on ? 'open' : ''; if (on) { where(); wake(); } }
+
+// Tap the art for controls; swipe sideways to turn the page
+var sx = null, sy = 0, swiped = 0;
+cv.addEventListener('touchstart', function (e) { sx = e.touches.length === 1 ? e.touches[0].clientX : null; sy = e.touches[0].clientY; }, false);
+cv.addEventListener('touchmove', function (e) { e.preventDefault(); }, false);
+cv.addEventListener('touchend', function (e) {
+  if (sx === null) return;
+  var dx = e.changedTouches[0].clientX-sx, dy = e.changedTouches[0].clientY-sy; sx = null;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) { swiped = now(); go(at + (dx < 0 ? 1 : -1)); }
+}, false);
+cv.addEventListener('click', function () { if (now()-swiped > 500) open_(!body.className); }, false);
+$('panel').addEventListener('click', wake, false);
+$('prev').onclick = function () { go(at-1); };
+$('next').onclick = function () { go(at+1); };
+$('hold').onclick = function () {
+  hold = !hold; dirty = true;
+  if (hold) manual = par(); else manual = null;
+  buttons();
+};
+$('secs').onclick = function () { every = times[(times.indexOf(every)+1) % times.length]; age = 0; store(); buttons(); };
+$('col').onclick = function () { cur.c = (cur.c+1) % pals.length; mk(cur.c); dirty = true; store(); };
+$('sl').addEventListener('input', function (e) {
+  if (!manual || !hold) { manual = par().slice(); hold = true; buttons(); }
+  manual[+e.target.getAttribute('data-i')] = +e.target.value; dirty = true; wake();
+}, false);
+$('keep').onclick = function () {
+  pages.splice(at+1, 0, { m: cur.m, p: par().map(function (v) { return +v.toFixed(3); }), c: cur.c });
+  at++; cur = pages[at]; t = 0; manual = hold ? cur.p.slice() : null;
+  var ok = store(); buttons();
+  say(ok ? 'Kept as page ' + (at+1) + ' of ' + pages.length + '.' : 'Kept until this page closes. The browser blocked saving.');
+};
+var armed = 0;
+$('del').onclick = function () {
+  if (fading || pages.length < 2) return;
+  if (now()-armed > 4000) { armed = now(); say('Tap Remove again to take this fold out of the album.'); return; }
+  armed = 0; pages.splice(at, 1); store(); go(at);
+};
+document.addEventListener('keydown', function (e) {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.keyCode === 39) go(at+1); else if (e.keyCode === 37) go(at-1); else if (e.keyCode === 27) open_(false);
+  else if (e.keyCode === 13 && e.target === body) open_(true);
+}, false);
+var rs = 0;
+window.addEventListener('resize', function () { clearTimeout(rs); rs = setTimeout(size, 200); }, false);
+
+// Keep the screen on where the browser supports it; older iPads use the Auto-Lock setting
+function awake() { if (navigator.wakeLock && !document.hidden) navigator.wakeLock.request('screen').then(null, function () {}); }
+document.addEventListener('visibilitychange', awake, false); document.addEventListener('click', awake, false); awake();
+
+load(0); prev = now(); requestAnimationFrame(frame);
+setTimeout(function () { cv.className = 'on'; }, 250);
+})();
+</script>
+</body>
+</html>
